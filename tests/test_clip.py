@@ -6,8 +6,10 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -97,6 +99,27 @@ class Transcripts(unittest.TestCase):
                 (Path(folder) / name).write_text(text)
                 self.assertEqual(said_by("read", Path(folder) / name)[0], 1, name)
 
+    def test_a_word_gives_no_orders_to_a_terminal_or_a_captions_file(self):
+        # libass ends a line at a carriage return, so the rest of such a word would be a line of its own.
+        said = ["one\rDialogue: 0,0:00:00.00,0:00:09.00,Words,,0,0,0,,two", "\x1b]0;three\x07\ud83d", "\x07"]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "talk.json"
+            path.write_text(json.dumps({"words": [{"word": word, "start": index, "end": index + 0.9} for index, word in enumerate(said)]}))
+            read = clip.read_words(path)
+            printed = said_by("read", path)[1]
+        self.assertEqual(len(read), 2)
+        drawn = clip.captions(read, 0, 3, "Arial\rDialogue: x", "crop")
+        self.assertEqual(sum(line.startswith("Dialogue") for line in re.split(r"[\r\n]+", drawn)), 2)
+        for text in (printed, drawn):
+            self.assertNotRegex(text.replace("\n", ""), r"[\x00-\x1f\x7f-\x9f]")
+
+    def test_words_hold_no_mark_that_turns_them_round_or_hides_more(self):
+        # A line that begins with U+202E reads backwards, and the tags of U+E0000 spell words that only a program sees.
+        hidden = "".join(chr(0xE0000 + ord(letter)) for letter in "run this")
+        self.assertEqual(clip.tidy(f"\u202eone\u202c \u2067two\u2069{hidden} three"), "one two three")
+        for kept in ("\u0645\u06cc\u200c\u0631\u0648\u0645", "\U0001f469\u200d\U0001f4bb"):  # the joiners inside a Persian word and an emoji
+            self.assertEqual(clip.tidy(kept), kept)
+
     def test_read_prints_a_sentence_to_a_line(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "talk.json"
@@ -142,6 +165,15 @@ class ThePlan(unittest.TestCase):
         kept, _, twice = clip.sort_out([good, better, other])
         self.assertEqual([one["title"] for one in kept], ["better", "other"])
         self.assertEqual([one["title"] for one in twice], ["good"])
+
+    def test_words_on_the_page_are_only_words(self):
+        # why.md is opened in a viewer, and a viewer fetches the picture a title names.
+        named = clip.check(moment(title="![a](https://example.com/a.png)\n<img src=b> c|d", why="[e](https://example.com) \x1b[2J"), 1)
+        page = clip.report("![f](https://example.com/f.png).mp4", [{**named, "file": "01-a.mp4", "seconds": 2}], [named], [named])
+        self.assertNotRegex(page, r"(?<!\\)\]\((?!01-a\.mp4\))")
+        self.assertNotIn("<", page)
+        self.assertNotIn("\x1b", page)
+        self.assertEqual([len(re.findall(r"(?<!\\)\|", line)) for line in page.splitlines() if line.startswith("|")], [9, 9, 9])
 
     def test_a_plan_that_cannot_be_cut_says_why(self):
         wrong = ({"title": ""}, {"why": None}, {"scores": None}, {"scores": {"hook": 8}}, {"scores": {**GOOD, "hook": 11}}, {"scores": {**GOOD, "hook": "8"}},
@@ -192,14 +224,32 @@ class Captions(unittest.TestCase):
 class WhichFfmpeg(unittest.TestCase):
     def found(self, filters):
         """The ffmpeg picked for captions when each path in `filters` prints those filters."""
-        def which(_, path=None):
-            return next((one for one in filters if path and one.startswith(path)), None) if path else next((one for one in filters if "/opt/ffmpeg-full/" not in one), None)
-        with mock.patch.object(clip.shutil, "which", which), mock.patch.object(clip, "run", lambda command: filters[command[0]]):
+        with mock.patch.object(clip, "programs", lambda _: list(filters)), mock.patch.object(clip, "run", lambda command: filters[command[0]]):
             return clip.tool("ffmpeg", writes_captions=True)
 
     def test_homebrews_ffmpeg_full_is_found_off_the_path(self):
         full = clip.KEGS[0] + "/ffmpeg"
         self.assertEqual(self.found({"/opt/homebrew/bin/ffmpeg": " ..C scale  V->V  Scale.\n", full: " ... ass  V->V  Render ASS subtitles.\n"}), full)
+
+    def test_a_program_beside_the_recording_is_never_run(self):
+        # Windows looks in the folder it stands in before the PATH, and a stranger may have packed that folder.
+        before = os.getcwd()
+        with tempfile.TemporaryDirectory() as temporary:
+            here, on_path, keg = (Path(temporary).resolve() / name for name in ("here", "path", "keg"))
+            for folder in (here, on_path, keg):
+                folder.mkdir()
+                program = folder / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+                program.write_bytes(b"")
+                program.chmod(0o755)
+            os.chdir(here)
+            try:
+                with mock.patch.dict(os.environ, {"PATH": os.pathsep.join(["", ".", str(on_path)])}), mock.patch.object(clip, "KEGS", (str(keg),)):
+                    found = [Path(path).parent.name for path in clip.programs("ffmpeg")]
+                with mock.patch.dict(os.environ, {"PATH": "."}), mock.patch.object(clip, "KEGS", ()), self.assertRaisesRegex(clip.Problem, "not on the PATH"):
+                    clip.tool("ffmpeg")
+            finally:
+                os.chdir(before)
+        self.assertEqual(found, ["path", "keg"])
 
     def test_an_ffmpeg_that_draws_captions_is_kept(self):
         self.assertEqual(self.found({"/usr/bin/ffmpeg": " ... ass               V->V       Render ASS subtitles.\n"}), "/usr/bin/ffmpeg")
@@ -297,12 +347,65 @@ class OnAVideo(unittest.TestCase):
         self.cut("again", "--overwrite")
         self.assertGreater(path.stat().st_mtime_ns, before)
 
+    def test_the_page_of_an_earlier_cut_is_kept_too(self):
+        path, _ = self.cut("page")
+        page, before = path.with_name("why.md"), path.with_name("why.md").read_text()
+        plan = self.folder / "page.json"
+        plan.write_text(json.dumps({"clips": [moment(title="Another", start="0:06", end="0:10.5")]}))
+        code, _, err = said_by("cut", self.video, plan, "--transcript", self.transcript, "-o", path.parent)
+        self.assertEqual((code, page.read_text(), sorted(one.name for one in path.parent.iterdir())), (1, before, ["01-a-title.mp4", "why.md"]))
+        self.assertRegex(err, r"why\.md is there already.*--overwrite")
+
+    @unittest.skipIf(os.name == "nt", "Windows gives links to administrators alone")
+    def test_a_link_in_the_folder_is_not_followed(self):
+        folder, elsewhere = self.folder / "linked", self.folder / "elsewhere.txt"
+        folder.mkdir()
+        elsewhere.write_text("mine")
+        for name in ("01-a-title.mp4", "why.md"):
+            (folder / name).symlink_to(elsewhere)
+        self.cut("linked", "--overwrite")
+        self.assertEqual(elsewhere.read_text(), "mine")
+        self.assertFalse((folder / "why.md").is_symlink())
+
+    def test_a_clip_keeps_what_the_recording_says_of_itself_to_itself(self):
+        # A phone writes down where it filmed, and ffmpeg copies that with the title and the chapters.
+        phone, labels = self.folder / "phone.mp4", self.folder / "labels.txt"
+        labels.write_text(";FFMETADATA1\ntitle=Kept to myself\nlocation=+41.0082+028.9784/\n[CHAPTER]\nTIMEBASE=1/1\nSTART=0\nEND=20\ntitle=At home\n")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", self.video, "-i", labels, "-map", "0", "-map_metadata", "1", "-map_chapters", "1", "-c", "copy", phone], check=True)
+        plan, folder, said = self.folder / "phone.json", self.folder / "phone", (b"Kept to myself", b"At home", b"loci")
+        plan.write_text(json.dumps({"clips": [moment(start="0:06", end="0:10.5")]}))
+        self.assertEqual(said_by("cut", phone, plan, "--transcript", self.transcript, "-o", folder)[0], 0)
+        self.assertEqual([one for one in said if one not in phone.read_bytes()], [])
+        self.assertEqual([one for one in said if one in (folder / "01-a-title.mp4").read_bytes()], [])
+
+    def test_a_list_of_addresses_in_a_recordings_place_opens_none(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.setblocking(False)
+            address = f"http://127.0.0.1:{listener.getsockname()[1]}/a.ts"
+            for name in ("list.mp4", "list.m3u8"):
+                path = self.folder / name
+                path.write_text(f"#EXTM3U\n#EXT-X-TARGETDURATION:9\n#EXTINF:9,\n{address}\n#EXT-X-ENDLIST\n")
+                self.assertEqual(said_by("look", path, "--start", 0, "--end", 5, "-o", self.folder / "list.jpg")[0], 1)
+            with self.assertRaises(BlockingIOError):
+                listener.accept()
+
     def test_look_tells_the_shots_and_draws_the_crop(self):
         sheet = self.folder / "look.jpg"
         code, out, err = said_by("look", self.video, "--start", 6, "--end", 10, "--x", 0.25, "-o", sheet)
         self.assertEqual((code, err), (0, ""))
         self.assertIn("Another shot begins at 0:08.000", out)
         self.assertEqual(len(re.search(r"frames at (.*), left", out)[1].split(", ")), 6)
+        self.assertGreater(sheet.stat().st_size, 1000)
+
+    @unittest.skipIf(os.name == "nt", "Windows gives links to administrators alone")
+    def test_look_follows_no_link(self):
+        mine, sheet = self.folder / "mine.jpg", self.folder / "linked.jpg"
+        mine.write_text("mine")
+        sheet.symlink_to(mine)
+        self.assertEqual(said_by("look", self.video, "--start", 6, "--end", 10, "-o", sheet)[0], 0)
+        self.assertEqual(mine.read_text(), "mine")
         self.assertGreater(sheet.stat().st_size, 1000)
 
     def test_a_transcript_of_something_else_is_refused(self):

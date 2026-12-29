@@ -1,10 +1,10 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "snipri-video-clipper",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Turns a podcast, interview, webinar or any other long video into captioned vertical clips for Shorts, Reels and TikTok, and says why each one deserves to be a clip. Runs on your own computer with ffmpeg, with no account and no API key.",
   "author": { "name": "Snipri", "email": "hello@snipri.com", "url": "https://www.snipri.com" },
-  "homepage": "https://github.com/snipri/video-clipper",
+  "homepage": "https://www.snipri.com/docs/clipping-skill",
   "repository": "https://github.com/snipri/video-clipper",
   "license": "MIT",
   "keywords": ["video", "clips", "shorts", "reels", "tiktok", "podcast", "captions", "ffmpeg"]

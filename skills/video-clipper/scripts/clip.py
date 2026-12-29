@@ -12,6 +12,7 @@ import argparse
 import html
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -30,10 +31,17 @@ GATES = SCORES[:3]
 BAR = 7
 LONGEST = 180  # seconds: the longest vertical video YouTube takes as a Short
 WIDTH, HEIGHT = 1080, 1920
+# Marks nobody sees: the ones that turn a line's direction round, and the tags that spell words only a program reads.
+UNSEEN = dict.fromkeys([*range(0x202A, 0x202F), *range(0x2066, 0x206A), *range(0xE0000, 0xE0080)])
 
 
 class Problem(Exception):
     """Something the person or the agent can put right, said in a sentence."""
+
+
+def tidy(text):
+    """Somebody's words on one line, without what steers a terminal, ends a line or hides in one, and without half an emoji."""
+    return " ".join("".join(" " if unicodedata.category(mark) in ("Cc", "Cs") else mark for mark in str(text).translate(UNSEEN)).split())
 
 
 # --- Times and transcripts -------------------------------------------------------------------
@@ -150,6 +158,7 @@ def read_words(path):
             words = from_json(json.loads(text))
         except (ValueError, KeyError, TypeError, AttributeError):
             raise Problem(f"{path.name} is not a transcript this reads: Whisper's JSON, an .srt or a .vtt.") from None
+    words = [word._replace(text=said) for word in words if (said := tidy(word.text))]
     if not words:
         raise Problem(f"{path.name} has no timed words in it.")
     return sorted(words, key=lambda word: word.start)
@@ -192,6 +201,7 @@ def across(value, name):
 def check(clip, number):
     """One clip of the plan with its times in seconds, or the first thing that is wrong with it."""
     name, scores = f"Clip {number}", clip.get("scores")
+    clip = {**clip, **{field: tidy(clip[field]) for field in ("title", "why") if clip.get(field) is not None}}
     for field in ("title", "start", "end") + (("why",) if "scores" in clip else ()):
         if clip.get(field) in (None, ""):
             raise Problem(f"{name} has no {field}.")
@@ -318,7 +328,7 @@ def ass_time(value):
 
 def plain(text):
     """A word the caption renderer cannot take for an instruction."""
-    return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
+    return tidy(text).replace("\\", "").replace("{", "(").replace("}", ")")
 
 
 def captions(words, begin, finish, font, frame):
@@ -348,9 +358,19 @@ def run(command, cwd=None):
     return done.stdout
 
 
+def programs(name):
+    """Every program of that name on the PATH, then ffmpeg-full's.
+
+    Never one in the folder this runs in: Windows looks there first, and what lies beside a recording may be a stranger's.
+    """
+    name += ".exe" if os.name == "nt" else ""
+    folders = [folder for folder in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(folder)]
+    return [path for path in (shutil.which(os.path.join(folder, name)) for folder in (*folders, *KEGS)) if path]
+
+
 def tool(name, writes_captions=False):
-    """The program of that name: the one on the PATH, or ffmpeg-full's where captions need it."""
-    found = [path for path in (shutil.which(name), *(shutil.which(name, path=keg) for keg in KEGS)) if path]
+    """The program of that name: the first on the PATH, or the first that draws captions where they are needed."""
+    found = programs(name)
     if not found:
         raise Problem(f"{name} is not on the PATH. It comes with ffmpeg: https://ffmpeg.org/download.html")
     if not writes_captions:
@@ -362,12 +382,18 @@ def tool(name, writes_captions=False):
                   'Or give every clip of the plan "captions": false.')
 
 
+# A file can be a list of addresses under a video's name. ffmpeg opens none of them for a file, and is told so here as well.
+LOCAL = ("-protocol_whitelist", "file")
+# A phone writes down where it filmed, and ffmpeg copies that into what it makes, with the title and the chapters.
+NAMELESS = ("-map_metadata", "-1", "-map_chapters", "-1")
+
+
 def look_at(video):
     path = Path(video).resolve()
     if not path.is_file():
         raise Problem(f"There is no video at {video}.")
     fields = "stream=codec_type,avg_frame_rate,color_transfer:stream_disposition=attached_pic:format=duration"
-    said = json.loads(run([tool("ffprobe"), "-v", "error", "-show_entries", fields, "-of", "json", path]))
+    said = json.loads(run([tool("ffprobe"), "-v", "error", *LOCAL, "-show_entries", fields, "-of", "json", path]))
     streams = said.get("streams", [])
     pictures = [one for one in streams if one.get("codec_type") == "video" and not one.get("disposition", {}).get("attached_pic")]
     if not pictures:
@@ -381,7 +407,7 @@ def look_at(video):
 
 
 def stretch(video, start, end):
-    return ["-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", video.path]
+    return [*LOCAL, "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", video.path]
 
 
 def shots(video, start, end):
@@ -442,7 +468,7 @@ def cut(video, clip, words, target, font, folder):
                "-filter_complex", picture(clip, video.rate, steps, begin, burned), "-map", "[v]"]
     if video.sound:
         command += ["-map", "0:a:0", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
-    run(command + ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-movflags", "+faststart", target], cwd=folder)
+    run(command + ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-movflags", "+faststart", *NAMELESS, target], cwd=folder)
     return finish - begin
 
 
@@ -456,24 +482,29 @@ def file_name(number, title):
     return f"{number:02d}-{'-'.join(words)[:60].rstrip('-') or 'clip'}.mp4"
 
 
+def shown(text):
+    """Somebody's words on a page of Markdown, as they stand: none of them makes a link, a picture or a tag there."""
+    return re.sub(r"([\\`*_\[\]|])", r"\\\1", tidy(text)).replace("<", "&lt;")
+
+
 def report(name, made, close, twice):
-    lines = [f"# Clips from {name}", ""]
+    lines = [f"# Clips from {shown(name)}", ""]
     if made:
         lines += ["| Clip | From | Seconds | Hook | Payoff | Standalone | Arc | Quotability |", "| --- | --- | --- | --- | --- | --- | --- | --- |"]
         for clip in made:
             scores = " | ".join(str(clip["scores"][score]) if clip["scores"] else "" for score in SCORES)
-            lines.append(f"| [{clip['title'].replace('|', '/')}]({clip['file']}) | {clock(clip['start'])} | {clip['seconds']:.0f} | {scores} |")
-        lines += ["", "## Why each one", ""] + [f"- **{clip['title']}**: {clip['why']}" for clip in made]
+            lines.append(f"| [{shown(clip['title'])}]({clip['file']}) | {clock(clip['start'])} | {clip['seconds']:.0f} | {scores} |")
+        lines += ["", "## Why each one", ""] + [f"- **{shown(clip['title'])}**: {shown(clip['why'])}" for clip in made]
     else:
         lines.append(f"No moment reached {BAR} out of 10 on hook, payoff and standalone sense, so nothing was cut.")
     if close:
         lines += ["", "## Came close", ""]
         for clip in close:
             missed = ", ".join(f"{gate} ({clip['scores'][gate]})" for gate in short_of(clip))
-            lines.append(f"- **{clip['title']}** ({clock(clip['start'])} to {clock(clip['end'])}) fell short on {missed}. {clip['why']}")
+            lines.append(f"- **{shown(clip['title'])}** ({clock(clip['start'])} to {clock(clip['end'])}) fell short on {missed}. {shown(clip['why'])}")
     if twice:
         lines += ["", "## The same moment as a stronger clip", ""]
-        lines += [f"- {clip['title']} ({clock(clip['start'])} to {clock(clip['end'])})" for clip in twice]
+        lines += [f"- {shown(clip['title'])} ({clock(clip['start'])} to {clock(clip['end'])})" for clip in twice]
     return "\n".join(lines) + "\n"
 
 
@@ -518,11 +549,13 @@ def do_look(args):
              f"drawbox=x='max(0,min(iw-{wide},{x:.4f}*iw-{wide}/2))':y='(ih-{high})/2':w='{wide}':h='{high}':color=yellow:t=3")
     command = [tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y"]
     for at in moments:
-        command += ["-ss", f"{at:.3f}", "-i", video.path]
+        command += [*LOCAL, "-ss", f"{at:.3f}", "-i", video.path]
     graph = "".join(f"[{index}:v]trim=end_frame=1,{boxed}[f{index}];" for index in range(len(moments)))
     graph += "".join(f"[f{index}]" for index in range(len(moments)))
     graph += f"concat=n={len(moments)}:v=1,tile=2x{math.ceil(len(moments) / 2)}:padding=8:color=white[sheet]"
     target = Path(args.output)
+    if target.is_symlink():  # what it leads to is not a picture of ours to draw over
+        target.unlink()
     run([*command, "-filter_complex", graph, "-map", "[sheet]", "-frames:v", "1", "-update", "1", target.resolve()])
     print("One shot, no cuts." if not changes else "Another shot begins at " + ", ".join(clock(at, 3) for at in changes))
     print(f"{target}: frames at {', '.join(clock(at) for at in moments)}, left to right and down.")
@@ -539,8 +572,11 @@ def do_cut(args):
     folder = Path(args.output)
     for number, clip in enumerate(chosen, 1):
         clip["file"] = file_name(number, clip["title"])
-        if (folder / clip["file"]).exists() and not args.overwrite:
-            raise Problem(f"{folder / clip['file']} is there already. Name another folder with -o, or say --overwrite.")
+    for place in [folder / name for name in (*(clip["file"] for clip in chosen), "why.md")]:
+        if os.path.lexists(place) and not args.overwrite:
+            raise Problem(f"{place} is there already. Name another folder with -o, or say --overwrite.")
+        if place.is_symlink():  # what it leads to is not a clip of ours to write over
+            place.unlink()
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="clip-") as scratch:
         for clip in chosen:

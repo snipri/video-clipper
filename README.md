@@ -114,7 +114,7 @@ The whole guide the agent scores by is [references/scoring.md](skills/video-clip
 
 ## What stays with you
 
-`clip.py` runs `ffmpeg` and `ffprobe` from your own computer and nothing else. It installs nothing, opens no connection and never changes your recording. Whisper, if you use it, works on your computer too, and downloads its model the first time. Snipri gets nothing from any of it.
+`clip.py` runs `ffmpeg` and `ffprobe` from your own computer and nothing else. It installs nothing, opens no connection and never changes your recording. A clip carries none of what the recording's file says of itself: not its title, not its chapters and not the place where a phone filmed it. Whisper, if you use it, works on your computer too, and downloads its model the first time. Snipri gets nothing from any of it.
 
 Your agent reads the transcript, and the few frames it looks at to place the crop, the way it reads any file you give it, so those go to whichever model you run it with.
 
