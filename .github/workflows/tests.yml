@@ -3,12 +3,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   tests:
-    # Minutes are free for a public repository alone.
-    if: github.event.repository.private == false
+    # Minutes are free for a public repository alone, so a private one runs them only when somebody starts them.
+    if: github.event.repository.private == false || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
