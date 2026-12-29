@@ -1,0 +1,5 @@
+{
+  "name": "snipri-video-clipper",
+  "version": "1.0.0",
+  "description": "Turns a podcast, interview, webinar or any other long video into captioned vertical clips for Shorts, Reels and TikTok, and says why each one deserves to be a clip. Runs on your own computer with ffmpeg, with no account and no API key."
+}

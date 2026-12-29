@@ -1,0 +1,16 @@
+{
+  "name": "snipri-video-clipper",
+  "displayName": "Podcast & Video Clipper by Snipri",
+  "version": "1.0.0",
+  "description": "Turns a podcast, interview, webinar or any other long video into captioned vertical clips for Shorts, Reels and TikTok, and says why each one deserves to be a clip. Runs on your own computer with ffmpeg, with no account and no API key.",
+  "author": { "name": "Snipri", "email": "hello@snipri.com", "url": "https://www.snipri.com" },
+  "homepage": "https://www.snipri.com",
+  "repository": "https://github.com/snipri/video-clipper",
+  "license": "MIT",
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://github.com/snipri/video-clipper#readme",
+  "supportUrl": "https://www.snipri.com/contact",
+  "privacyPolicyUrl": "https://github.com/snipri/video-clipper#what-stays-with-you",
+  "termsOfServiceUrl": "https://github.com/snipri/video-clipper/blob/main/LICENSE",
+  "keywords": ["video", "clips", "shorts", "reels", "tiktok", "podcast", "captions", "ffmpeg"]
+}
